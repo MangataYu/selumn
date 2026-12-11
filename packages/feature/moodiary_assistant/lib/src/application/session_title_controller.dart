@@ -5,6 +5,7 @@ import 'package:moodiary_assistant/src/data/assistant.dart';
 import 'package:moodiary_assistant/src/data/assistant_defs.dart';
 import 'package:moodiary_assistant/src/data/chat_repository.dart';
 import 'package:moodiary_assistant/src/data/model_resolver.dart';
+import 'package:moodiary_chatgpt/moodiary_chatgpt.dart';
 import 'package:moodiary_di/moodiary_di.dart';
 import 'package:moodiary_logging/moodiary_logging.dart';
 import 'package:moodiary_models/moodiary_models.dart';
@@ -66,11 +67,11 @@ class SessionTitleController {
 
     _inFlight.add(session.id);
     try {
+      final route = ModelResolver.resolveForRequest(provider, model);
       for (var attempt = 0; attempt <= assistantTitleRetries; attempt++) {
         try {
           final raw = await _generate(
-            provider: provider,
-            model: model,
+            route: route,
             apiKey: apiKey,
             framed: framed,
             timeout: timeout,
@@ -91,19 +92,21 @@ class SessionTitleController {
         }
       }
       return null;
+    } on AssistantPresetModelUnavailableException {
+      return null;
+    } on ChatGptException {
+      return null;
     } finally {
       _inFlight.remove(session.id);
     }
   }
 
   Future<String> _generate({
-    required LlmProvider provider,
-    required String model,
+    required ResolvedModel route,
     required String apiKey,
     required String framed,
     required Duration timeout,
   }) async {
-    final route = ModelResolver.resolve(provider, model);
     final request = AssistantChatRequest(
       type: route.protocol,
       baseUrl: route.baseUrl,

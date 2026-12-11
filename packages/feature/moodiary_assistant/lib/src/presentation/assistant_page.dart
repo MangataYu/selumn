@@ -138,6 +138,7 @@ class _AssistantPageState extends State<AssistantPage> {
   bool _providerMissing = false;
   bool _catalogMissing = false;
   bool _modelMissing = false;
+  bool _loadingModelGroups = false;
 
   LlmProvider? _provider;
   String _modelId = '';
@@ -464,9 +465,27 @@ class _AssistantPageState extends State<AssistantPage> {
     return (tools: provider.toolCall, attachment: provider.attachment);
   }
 
-  Future<List<ProviderModels>> _providerGroups() async {
+  Future<List<ProviderModels>> _providerGroups({
+    bool loadCatalog = false,
+  }) async {
     final repo = getIt<LlmProviderRepository>();
     final providers = await repo.getAllProviders();
+    if (loadCatalog &&
+        providers.any(
+          (p) =>
+              p.isPreset &&
+              p.protocol != AssistantProviderType.chatgptSubscription,
+        )) {
+      try {
+        await getIt<LlmPresetRepository>().load();
+      } catch (error, stack) {
+        logger.e(
+          'Failed to load assistant model catalog',
+          error: error.runtimeType,
+          stackTrace: stack,
+        );
+      }
+    }
     final credentials = await Future.wait(
       providers.map((p) => repo.hasCredentials(p.id)),
     );
@@ -481,9 +500,17 @@ class _AssistantPageState extends State<AssistantPage> {
   }
 
   Future<void> _pickModel() async {
-    if (_sending) return;
-    final groups = await _providerGroups();
-    if (!mounted) return;
+    if (_sending || _loadingModelGroups) return;
+    final catalog = getIt<LlmPresetRepository>();
+    final previousCatalogAt = catalog.cachedAt;
+    _loadingModelGroups = true;
+    final List<ProviderModels> groups;
+    try {
+      groups = await _providerGroups(loadCatalog: true);
+    } finally {
+      _loadingModelGroups = false;
+    }
+    if (!mounted || _sending) return;
     if (groups.isEmpty) {
       await const AssistantProvidersRoute().push(context);
       await _refreshReady();
@@ -495,9 +522,9 @@ class _AssistantPageState extends State<AssistantPage> {
       providerId: _provider?.id ?? '',
       modelId: _modelId,
       level: _reasoningLevel,
-      catalogUpdatedAt: getIt<LlmPresetRepository>().cachedAt,
+      catalogUpdatedAt: catalog.cachedAt,
       onDownloadCatalog: () async {
-        await getIt<LlmPresetRepository>().refresh();
+        await catalog.refresh();
         return _providerGroups();
       },
       onManageProviders: () async {
@@ -506,8 +533,14 @@ class _AssistantPageState extends State<AssistantPage> {
       },
       onFillKey: (provider) => _fillKey(provider.id),
     );
-    if (choice == null || !mounted) return;
-    if (!await _confirmSwitch(choice) || !mounted) return;
+    if (!mounted) return;
+    if (choice == null || !await _confirmSwitch(choice)) {
+      if (mounted && catalog.cachedAt != previousCatalogAt) {
+        await _refreshReady();
+      }
+      return;
+    }
+    if (!mounted) return;
     final level = choice.level;
     final session = _session;
     if (session != null) {
@@ -757,8 +790,7 @@ class _AssistantPageState extends State<AssistantPage> {
   }) async {
     final provider = _provider;
     if (provider == null) return null;
-    final route = ModelResolver.resolve(provider, _modelId);
-    ModelResolver.validateForRequest(provider, route.modelId);
+    final route = ModelResolver.resolveForRequest(provider, _modelId);
     final key = await getIt<LlmProviderRepository>().getAccessToken(
       provider.id,
     );
@@ -958,18 +990,24 @@ class _AssistantPageState extends State<AssistantPage> {
       );
     } catch (error, stack) {
       logger.e(
-        'Assistant authentication failed',
+        'Assistant request setup failed',
         error: error.runtimeType,
         stackTrace: stack,
       );
       if (!mounted || gen != _generation) return;
-      _appendDelta(
-        error is ChatGptException && error.code == 'model_not_selected'
-            ? l10n.assistant.chatGptNeedModel
-            : _provider?.protocol == AssistantProviderType.chatgptSubscription
-            ? l10n.assistant.chatGptAuthError
-            : l10n.assistant.requestFailed(error: l10n.common.loadFailed),
-      );
+      _appendDelta(switch (error) {
+        AssistantPresetModelUnavailableException() =>
+          getIt<LlmPresetRepository>().cachedAt == 0
+              ? l10n.assistant.modelCatalogMissing
+              : l10n.assistant.modelNotInCatalog,
+        ChatGptException(code: 'model_not_selected') =>
+          l10n.assistant.chatGptNeedModel,
+        _
+            when _provider?.protocol ==
+                AssistantProviderType.chatgptSubscription =>
+          l10n.assistant.chatGptAuthError,
+        _ => l10n.assistant.requestFailed(error: l10n.common.loadFailed),
+      });
       _finalizeStreaming(persist: false);
       setState(() => _sending = false);
       _flushQueued();

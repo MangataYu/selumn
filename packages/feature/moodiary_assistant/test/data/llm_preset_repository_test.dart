@@ -39,11 +39,8 @@ const _deepseek = {
   'doc': 'https://api-docs.deepseek.com/pricing',
   'env': ['DEEPSEEK_API_KEY'],
   'models': {
-    'deepseek-base': {
-      'id': 'deepseek-base',
-      'name': 'DeepSeek Base',
-      'tool_call': false,
-    },
+    'deepseek-flash': {'name': 'DeepSeek Flash', 'tool_call': true},
+    'deepseek-v4-pro': {'name': 'DeepSeek V4 Pro', 'tool_call': true},
     'deepseek-chat': {
       'id': 'deepseek-chat',
       'name': 'DeepSeek Chat',
@@ -60,6 +57,19 @@ const _google = {
   'name': 'Google',
   'models': {
     'gemini-2.5-pro': {'id': 'gemini-2.5-pro', 'tool_call': true},
+    'gemini-4-hydrogen': {
+      'tool_call': true,
+      'modalities': {
+        'input': ['text', 'image'],
+        'output': ['text'],
+      },
+    },
+    'gemini-image': {
+      'modalities': {
+        'input': ['text'],
+        'output': ['image'],
+      },
+    },
   },
 };
 
@@ -82,7 +92,7 @@ const _brokenNoModels = {
 
 void main() {
   group('parseModelsDevCatalog', () {
-    test('过滤：仅剔除不支持协议/无模型，其余全保留并按名称排序', () {
+    test('可用供应商按名称排序，忽略不支持协议或没有可用模型的供应商', () {
       final list = parseModelsDevCatalog(
         _catalog({
           'deepseek': _deepseek,
@@ -92,7 +102,12 @@ void main() {
           'broken': _brokenNoModels,
         }),
       );
-      expect(list.map((e) => e.id), ['anthropic', 'deepseek', 'requesty']);
+      expect(list.map((e) => e.id), [
+        'anthropic',
+        'deepseek',
+        'google',
+        'requesty',
+      ]);
     });
 
     test('协议映射与 baseUrl 官方端点回退', () {
@@ -134,9 +149,167 @@ void main() {
     });
 
     test('模型按 tool_call 优先排序', () {
-      final list = parseModelsDevCatalog(_catalog({'deepseek': _deepseek}));
+      final list = parseModelsDevCatalog(
+        _catalog({
+          'p': {
+            'npm': '@ai-sdk/openai-compatible',
+            'api': 'https://p.example/v1',
+            'models': {
+              'a-no-tools': {'tool_call': false},
+              'b-tools': {'tool_call': true},
+            },
+          },
+        }),
+      );
       final models = list.single.models;
-      expect(models.map((e) => e.id), ['deepseek-chat', 'deepseek-base']);
+      expect(models.map((e) => e.id), ['b-tools', 'a-no-tools']);
+    });
+
+    test('过滤已下线模型，保留其他供应商提供的同名模型', () {
+      final list = parseModelsDevCatalog(
+        _catalog({
+          'deepseek': _deepseek,
+          'gateway': {
+            'npm': '@ai-sdk/openai-compatible',
+            'api': 'https://gateway.example/v1',
+            'models': {'deepseek-chat': <String, dynamic>{}},
+          },
+          'minimax-cn': {
+            'npm': '@ai-sdk/openai-compatible',
+            'api': 'https://api.minimaxi.com/v1',
+            'models': {
+              'MiniMax-M2.7': <String, dynamic>{},
+              'MiniMax-M4': <String, dynamic>{},
+            },
+          },
+          'only-retired': {
+            'npm': '@ai-sdk/openai-compatible',
+            'api': 'https://retired.example/v1',
+            'models': {
+              'm': {'status': 'deprecated'},
+            },
+          },
+        }),
+      );
+      expect(
+        {for (final p in list) p.id: p.models.map((m) => m.id).toList()},
+        {
+          'deepseek': ['deepseek-flash', 'deepseek-v4-pro'],
+          'gateway': ['deepseek-chat'],
+          'minimax-cn': ['MiniMax-M4'],
+        },
+      );
+    });
+
+    test('Gemini 官方目录使用兼容端点并跳过下线和非对话模型', () {
+      final preset = parseModelsDevCatalog(_catalog({'google': _google}))
+          .single;
+      final model = preset.models.single;
+      expect(model.id, 'gemini-4-hydrogen');
+      expect(model.protocol, AssistantProviderType.openaiCompletions);
+      expect(
+        model.baseUrl,
+        'https://generativelanguage.googleapis.com/v1beta/openai',
+      );
+      expect(model.acceptsImage, isTrue);
+    });
+
+    test('为百炼北京和新加坡补齐模型，优先使用目录已有条目', () {
+      const china = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+      const international =
+          'https://dashscope-intl.aliyuncs.com/compatible-mode/v1';
+      final presets = parseModelsDevCatalog(
+        _catalog({
+          'alibaba': {
+            'npm': '@ai-sdk/openai-compatible',
+            'api': international,
+            'models': <String, dynamic>{},
+          },
+          'alibaba-cn': {
+            'npm': '@ai-sdk/openai-compatible',
+            'api': china,
+            'models': {
+              'qwen3.8-27b': {'name': 'From catalog'},
+            },
+          },
+          'gateway': {
+            'npm': '@ai-sdk/openai-compatible',
+            'api': 'https://gateway.example/v1',
+            'models': {'other': <String, dynamic>{}},
+          },
+        }),
+      );
+      final byId = {for (final p in presets) p.id: p.models};
+      expect(byId['alibaba']!.map((m) => m.id), [
+        'qwen3.8-2.4t-a95b',
+        'qwen3.8-27b',
+      ]);
+      expect(
+        byId['alibaba']!.map((m) => m.baseUrl),
+        everyElement(international),
+      );
+      final vision = byId['alibaba']!.last;
+      expect(vision.acceptsImage, isTrue);
+      expect(vision.toolCall, isTrue);
+      expect(vision.outputLimit, 131072);
+      expect(byId['alibaba-cn']!.map((m) => m.baseUrl), everyElement(china));
+      expect(byId['alibaba-cn']!.last.name, 'From catalog');
+      expect(byId['gateway']!.single.id, 'other');
+    });
+
+    test('原生 SDK 的兼容端点限于已知官方供应商', () {
+      final list = parseModelsDevCatalog(
+        _catalog({
+          'unlisted': {
+            'npm': '@ai-sdk/google',
+            'models': {'m': <String, dynamic>{}},
+          },
+          'groq': {
+            'npm': '@ai-sdk/groq',
+            'models': {
+              'qwen/qwen3.8-27b': <String, dynamic>{},
+              'groq/compound': <String, dynamic>{},
+            },
+          },
+          'xai': {
+            'npm': '@ai-sdk/xai',
+            'models': {'grok-4.7': <String, dynamic>{}},
+          },
+        }),
+      );
+      expect(list.map((p) => p.id), ['groq', 'xai']);
+      final groq = list.first.models.single;
+      expect(groq.id, 'qwen/qwen3.8-27b');
+      expect(groq.protocol, AssistantProviderType.openaiCompletions);
+      expect(groq.baseUrl, 'https://api.groq.com/openai/v1');
+      final xai = list.last.models.single;
+      expect(xai.id, 'grok-4.7');
+      expect(xai.protocol, AssistantProviderType.openaiResponses);
+      expect(xai.baseUrl, 'https://api.x.ai/v1');
+    });
+
+    test('OpenAI 省略 shape 时使用 Responses，保留显式 Completions', () {
+      final preset = parseModelsDevCatalog(
+        _catalog({
+          'openai': {
+            'npm': '@ai-sdk/openai',
+            'models': {
+              'gpt-6.2-sol': <String, dynamic>{},
+              'completions-model': {
+                'provider': {'shape': 'completions'},
+              },
+              'gpt-4': {'status': 'deprecated'},
+            },
+          },
+        }),
+      ).single;
+      expect(
+        {for (final m in preset.models) m.id: m.protocol},
+        {
+          'completions-model': AssistantProviderType.openaiCompletions,
+          'gpt-6.2-sol': AssistantProviderType.openaiResponses,
+        },
+      );
     });
   });
 
@@ -354,7 +527,7 @@ void main() {
                   'output': ['text'],
                 },
                 'interleaved': {'field': 'reasoning_content'},
-                'status': 'deprecated',
+                'status': 'beta',
                 'temperature': false,
                 'structured_output': true,
                 'limit': {'context': 200000, 'input': 180000, 'output': 32000},
@@ -378,7 +551,7 @@ void main() {
       expect(m.inputModalities, ['text', 'image', 'pdf']);
       expect(m.acceptsImage, isTrue);
       expect(m.interleavedField, 'reasoning_content');
-      expect(m.deprecated, isTrue);
+      expect(m.status, 'beta');
       expect(m.temperature, isFalse);
       expect(m.structuredOutput, isTrue);
       expect(m.inputLimit, 180000);
@@ -386,7 +559,7 @@ void main() {
     });
   });
 
-  group('refresh 的失败语义', () {
+  group('目录缓存和刷新', () {
     late MemoryKVStorage kv;
 
     setUp(() {
@@ -414,13 +587,68 @@ void main() {
       await expectLater(repo.refresh(), throwsA(isA<HttpException>()));
     });
 
-    test('load 命中热缓存时不发请求', () async {
-      warmCache();
-      final http = _StubHttp(() => throw StateError('不该走到网络'));
+    test('load 命中未过期的新缓存时不发请求', () async {
+      final http = _StubHttp(() async => _catalog({'anthropic': _anthropic}));
       final repo = LlmPresetRepository(http);
+      await repo.refresh();
       final presets = await repo.load();
       expect(presets.single.id, 'anthropic');
+      expect(http.calls, 1);
+    });
+
+    test('旧格式缓存即使刚下载过也会刷新一次', () async {
+      warmCache();
+      MoodiaryKVs.llmPresetCacheAt.set(DateTime.now().millisecondsSinceEpoch);
+      final http = _StubHttp(() async => _catalog({'deepseek': _deepseek}));
+      final repo = LlmPresetRepository(http);
+      final presets = await repo.load();
+      expect(presets.single.id, 'deepseek');
+      await repo.load();
+      expect(http.calls, 1);
+    });
+
+    test('过期缓存自动更新，刷新失败时沿用上次结果和时间', () async {
+      var response = _catalog({'anthropic': _anthropic});
+      final http = _StubHttp(() async {
+        if (response.isEmpty) throw const HttpException(.connection, 'offline');
+        return response;
+      });
+      final repo = LlmPresetRepository(http);
+      await repo.refresh();
+      final expired = DateTime.now()
+          .subtract(const Duration(days: 2))
+          .millisecondsSinceEpoch;
+      MoodiaryKVs.llmPresetCacheAt.set(expired);
+
+      response = '';
+      expect((await repo.load()).single.id, 'anthropic');
+      expect(repo.cachedAt, expired);
+
+      response = _catalog({'deepseek': _deepseek});
+      expect((await repo.load()).single.id, 'deepseek');
+      expect(repo.cachedAt, greaterThan(expired));
+      expect(http.calls, 3);
+    });
+
+    test('旧缓存也立即隐藏下线模型', () {
+      final models = LlmProviderPreset.fromModelsDev('deepseek', _deepseek)!;
+      MoodiaryKVs.llmPresetCache.set(jsonEncode([models.toJson()]));
+      final http = _StubHttp(
+        () => throw StateError('unexpected network request'),
+      );
+      final repo = LlmPresetRepository(http);
+      expect(repo.cachedPresets().single.models.map((m) => m.id), [
+        'deepseek-flash',
+        'deepseek-v4-pro',
+      ]);
       expect(http.calls, 0);
+    });
+
+    test('空目录刷新失败并保留旧缓存', () async {
+      warmCache();
+      final repo = LlmPresetRepository(_StubHttp(() async => '{}'));
+      await expectLater(repo.refresh(), throwsFormatException);
+      expect(repo.cachedPresets().single.id, 'anthropic');
     });
 
     test('缓存为空时 load 把网络错误透出去', () async {

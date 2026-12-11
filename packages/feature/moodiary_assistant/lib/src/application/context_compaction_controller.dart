@@ -89,6 +89,7 @@ class ContextCompactionController {
     required String? priorSummary,
     required List<CompactionMessage> messages,
   }) async {
+    final route = ModelResolver.resolveForRequest(provider, model);
     final history = <AssistantMessage>[];
     if (priorSummary != null && priorSummary.trim().isNotEmpty) {
       history
@@ -104,7 +105,6 @@ class ContextCompactionController {
       ),
     );
 
-    final route = ModelResolver.resolve(provider, model);
     final request = AssistantChatRequest(
       type: route.protocol,
       baseUrl: route.baseUrl,

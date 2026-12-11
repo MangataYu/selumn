@@ -31,12 +31,22 @@ typedef ResolvedModel = ({
   LlmModelPreset? preset,
 });
 
+class AssistantPresetModelUnavailableException implements Exception {
+  const AssistantPresetModelUnavailableException();
+}
+
 abstract final class ModelResolver {
-  static void validateForRequest(LlmProvider provider, String modelId) {
-    if (provider.protocol == AssistantProviderType.chatgptSubscription &&
-        (modelId.isEmpty || !provider.models.contains(modelId))) {
-      throw const ChatGptException('model_not_selected');
+  static ResolvedModel resolveForRequest(LlmProvider provider, String modelId) {
+    final route = resolve(provider, modelId);
+    if (provider.protocol == AssistantProviderType.chatgptSubscription) {
+      if (modelId.isEmpty || !provider.models.contains(modelId)) {
+        throw const ChatGptException('model_not_selected');
+      }
+    } else if (provider.isPreset && route.preset == null) {
+      // A preset's saved provider fields may point to the default OpenAI route.
+      throw const AssistantPresetModelUnavailableException();
     }
+    return route;
   }
 
   static ResolvedModel resolve(LlmProvider provider, [String modelId = '']) {

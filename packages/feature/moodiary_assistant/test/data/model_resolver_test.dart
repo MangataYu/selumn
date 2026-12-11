@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:moodiary_assistant/src/data/chatgpt_provider_auth.dart';
+import 'package:moodiary_assistant/src/data/llm_preset_repository.dart';
 import 'package:moodiary_assistant/src/data/model_resolver.dart';
 import 'package:moodiary_chatgpt/moodiary_chatgpt.dart';
 import 'package:moodiary_di/moodiary_di.dart';
@@ -122,7 +123,7 @@ void main() {
 
     test('an empty subscription model cannot be sent', () {
       expect(
-        () => ModelResolver.validateForRequest(_subscription(), ''),
+        () => ModelResolver.resolveForRequest(_subscription(), ''),
         throwsA(
           isA<ChatGptException>().having(
             (error) => error.code,
@@ -135,8 +136,7 @@ void main() {
 
     test('a subscription model removed from the catalogue cannot be sent', () {
       expect(
-        () =>
-            ModelResolver.validateForRequest(_subscription(), 'removed-model'),
+        () => ModelResolver.resolveForRequest(_subscription(), 'removed-model'),
         throwsA(
           isA<ChatGptException>().having(
             (error) => error.code,
@@ -149,8 +149,7 @@ void main() {
 
     test('an available subscription model can be sent', () {
       expect(
-        () =>
-            ModelResolver.validateForRequest(_subscription(), 'account-model'),
+        () => ModelResolver.resolveForRequest(_subscription(), 'account-model'),
         returnsNormally,
       );
     });
@@ -163,11 +162,76 @@ void main() {
 
       expect(
         () =>
-            ModelResolver.validateForRequest(provider, 'custom-unlisted-model'),
+            ModelResolver.resolveForRequest(provider, 'custom-unlisted-model'),
         returnsNormally,
       );
     });
   });
+
+  group('preset API model routing', () {
+    final provider = LlmProvider.create(
+      name: 'Example',
+      type: AssistantProviderType.openaiCompletions,
+      baseUrl: '',
+      defaultModel: 'retired-model',
+      sortOrder: 0,
+      presetId: 'example',
+    );
+
+    setUp(() {
+      getIt.pushNewScope(
+        init: (scope) => scope.registerSingleton<LlmPresetRepository>(
+          _CachedPresetRepository(),
+        ),
+      );
+    });
+
+    tearDown(() => getIt.popScope());
+
+    test(
+      'a removed default remains visible to display code but cannot be sent',
+      () {
+        expect(ModelResolver.resolve(provider).modelId, 'retired-model');
+        expect(ModelResolver.optionsFor(provider).map((o) => o.id), [
+          'new-model',
+        ]);
+        expect(
+          () => ModelResolver.resolveForRequest(provider, ''),
+          throwsA(isA<AssistantPresetModelUnavailableException>()),
+        );
+        expect(
+          () => ModelResolver.resolveForRequest(provider, 'retired-model'),
+          throwsA(isA<AssistantPresetModelUnavailableException>()),
+        );
+      },
+    );
+
+    test('a listed model uses its own endpoint and protocol', () {
+      final route = ModelResolver.resolveForRequest(provider, 'new-model');
+
+      expect(route.baseUrl, 'https://example.invalid/v1');
+      expect(route.protocol, AssistantProviderType.anthropicMessages);
+      expect(route.modelId, 'new-model');
+    });
+  });
+}
+
+class _CachedPresetRepository extends Fake implements LlmPresetRepository {
+  @override
+  List<LlmProviderPreset> cachedPresets() => const [
+    LlmProviderPreset(
+      id: 'example',
+      name: 'Example',
+      models: [
+        LlmModelPreset(
+          id: 'new-model',
+          name: 'New Model',
+          protocol: AssistantProviderType.anthropicMessages,
+          baseUrl: 'https://example.invalid/v1',
+        ),
+      ],
+    ),
+  ];
 }
 
 class _CachedChatGptAuth extends ChatGptProviderAuth {
